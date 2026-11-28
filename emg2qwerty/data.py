@@ -16,6 +16,7 @@ import h5py
 import numpy as np
 import torch
 from torch import nn
+import re
 
 from emg2qwerty.charset import CharacterSet, charset
 from emg2qwerty.transforms import ToTensor, Transform
@@ -421,6 +422,29 @@ class LabelData:
         """Human-readable string representation for display."""
         return self.text.replace("⏎", "\n")
 
+#helper for data augmentation mothod in the next class
+def _word_swap(text, key_times, sample_times):
+    for pair in re.finditer(r"(?<= )(?=([a-z]+) ([a-z]+) )", text):
+        first, second = pair.groups()
+        if first == second:
+            continue
+
+        start, middle = pair.span(1)
+        next_word, end = pair.span(2)
+
+        boundaries = np.array([start, middle, next_word, end])
+        before = key_times[boundaries - 1]
+        after = key_times[boundaries]
+        gaps = after - before
+        if np.any(gaps < 0.040):
+            continue
+
+        cuts = sample_times.searchsorted(before + gaps / 2)
+        swapped_text = f"{text[:start]}{second} {first}{text[end:]}"
+        return cuts, swapped_text
+
+    return None
+
 
 @dataclass
 class WindowedEMGDataset(torch.utils.data.Dataset):
@@ -451,6 +475,7 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
     padding: InitVar[tuple[int, int]] = (0, 0)
     jitter: bool = False
     transform: Transform[np.ndarray, torch.Tensor] = field(default_factory=ToTensor)
+    word_swap_copies: bool = False
 
     def __post_init__(
         self,
@@ -473,14 +498,43 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
         (self.left_padding, self.right_padding) = padding
         assert self.left_padding >= 0 and self.right_padding >= 0
 
+        self._swap_copies = []
+        if self.word_swap_copies:
+            if self.jitter:
+                raise ValueError("Word-swapped copies use fixed window offsets")
+
+        with EMGSessionData(self.hdf5_path) as session:
+            sample_times = session.timestamps
+            labels = session.ground_truth()
+            key_times = labels.timestamps
+            assert key_times is not None  # These sessions use the keylogger.
+
+            for idx in range(self._window_count()):
+                offset = idx * self.stride
+                times = sample_times[offset : offset + self.window_length]
+                start = key_times.searchsorted(times[0])
+                end = key_times.searchsorted(times[-1], side="right")
+                swap = _word_swap(
+                    labels.text[start:end], key_times[start:end], times
+                )
+                if swap is not None:
+                    self._swap_copies.append((idx, swap))
+
+    def _window_count(self) -> int:
+        return max(self.session_length - self.window_length, 0) // self.stride + 1
+
     def __len__(self) -> int:
-        return int(max(self.session_length - self.window_length, 0) // self.stride + 1)
+        return len(self._swap_copies) if self.word_swap_copies else self._window_count()
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
         # Lazy init `EMGSessionData` per dataloading worker
         # since `h5py.File` objects can't be picked.
         if not hasattr(self, "session"):
             self.session = EMGSessionData(self.hdf5_path)
+
+        swap = None
+        if self.word_swap_copies:
+            idx, swap = self._swap_copies[idx]
 
         offset = idx * self.stride
 
@@ -497,17 +551,45 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
         window = self.session[window_start:window_end]
 
         # Extract EMG tensor corresponding to the window.
-        emg = self.transform(window)
-        assert torch.is_tensor(emg)
+        #emg = self.transform(window)
+        #assert torch.is_tensor(emg)
 
         # Extract labels corresponding to the original (un-padded) window.
-        timestamps = window[EMGSessionData.TIMESTAMPS]
-        start_t = timestamps[offset - window_start]
-        end_t = timestamps[(offset + self.window_length - 1) - window_start]
-        label_data = self.session.ground_truth(start_t, end_t)
-        labels = torch.as_tensor(label_data.labels)
+        #timestamps = window[EMGSessionData.TIMESTAMPS]
+        #start_t = timestamps[offset - window_start]
+        #end_t = timestamps[(offset + self.window_length - 1) - window_start]
+        #label_data = self.session.ground_truth(start_t, end_t)
+        #labels = torch.as_tensor(label_data.labels)
 
-        return emg, labels
+        #return emg, labels
+
+        core_start = offset - window_start
+        timestamps = window[EMGSessionData.TIMESTAMPS]
+
+        if swap is None:
+            start_t = timestamps[core_start]
+            end_t = timestamps[core_start + self.window_length - 1]
+            label_data = self.session.ground_truth(start_t, end_t)
+        else:
+            cuts, text = swap
+            left, space_start, space_end, right = cuts + core_start
+
+            # prefix | word B | original space | word A | suffix
+            window = np.concatenate(
+                (
+                    window[:left],
+                    window[space_end:right],
+                    window[space_start:space_end],
+                    window[left:space_start],
+                    window[right:],
+                )
+            )
+            window[EMGSessionData.TIMESTAMPS] = timestamps
+            label_data = LabelData.from_str(text)
+
+        emg = self.transform(window)
+        assert torch.is_tensor(emg)
+        return emg, torch.as_tensor(label_data.labels)
 
     @staticmethod
     def collate(
