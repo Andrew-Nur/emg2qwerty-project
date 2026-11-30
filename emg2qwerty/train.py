@@ -11,6 +11,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+# --- Compatibility fixes for newer PyTorch / NumPy on Kaggle ---
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+import numpy as np
+if not hasattr(np, "Inf"):
+    np.Inf = np.inf
+# ---------------------------------------------------------------
+
 import hydra
 import pytorch_lightning as pl
 from hydra.utils import get_original_cwd, instantiate
