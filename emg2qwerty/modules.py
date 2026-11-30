@@ -38,6 +38,12 @@ class SpectrogramNorm(nn.Module):
 
         x = inputs.movedim(0, -1)  # (N, bands=2, C=16, freq, T)
         x = x.reshape(N, bands * C, freq, T)
+        # Work around a PyTorch MPS bug (seen in torch 2.3): BatchNorm's weight
+        # and bias get all-zero gradients when its input doesn't require grad,
+        # which is always the case here since this is the model's first layer.
+        # No effect on CPU/CUDA.
+        if x.device.type == "mps" and torch.is_grad_enabled() and not x.requires_grad:
+            x = x.detach().requires_grad_()
         x = self.batch_norm(x)
         x = x.reshape(N, bands, C, freq, T)
         return x.movedim(-1, 0)  # (T, N, bands=2, C=16, freq)
