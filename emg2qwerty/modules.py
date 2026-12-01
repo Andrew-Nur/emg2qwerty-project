@@ -38,6 +38,12 @@ class SpectrogramNorm(nn.Module):
 
         x = inputs.movedim(0, -1)  # (N, bands=2, C=16, freq, T)
         x = x.reshape(N, bands * C, freq, T)
+        # Work around a PyTorch MPS bug (seen in torch 2.3): BatchNorm's weight
+        # and bias get all-zero gradients when its input doesn't require grad,
+        # which is always the case here since this is the model's first layer.
+        # No effect on CPU/CUDA.
+        if x.device.type == "mps" and torch.is_grad_enabled() and not x.requires_grad:
+            x = x.detach().requires_grad_()
         x = self.batch_norm(x)
         x = x.reshape(N, bands, C, freq, T)
         return x.movedim(-1, 0)  # (T, N, bands=2, C=16, freq)
@@ -278,3 +284,41 @@ class TDSConvEncoder(nn.Module):
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
         return self.tds_conv_blocks(inputs)  # (T, N, num_features)
+
+
+class LSTMEncoder(nn.Module):
+    """A (bidirectional) multi-layer LSTM encoder followed by LayerNorm.
+
+    Args:
+        num_features (int): ``num_features`` for an input of shape
+            (T, N, num_features).
+        hidden_size (int): Hidden size of each LSTM direction.
+        num_layers (int): Number of stacked LSTM layers.
+        dropout (float): Dropout between LSTM layers (ignored if
+            ``num_layers == 1``).
+        bidirectional (bool): Whether to use a bidirectional LSTM.
+    """
+
+    def __init__(
+        self,
+        num_features: int,
+        hidden_size: int = 256,
+        num_layers: int = 2,
+        dropout: float = 0.2,
+        bidirectional: bool = True,
+    ) -> None:
+        super().__init__()
+
+        self.lstm = nn.LSTM(
+            input_size=num_features,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            dropout=dropout if num_layers > 1 else 0.0,
+            bidirectional=bidirectional,
+        )
+        self.out_features = hidden_size * (2 if bidirectional else 1)
+        self.layer_norm = nn.LayerNorm(self.out_features)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        x, _ = self.lstm(inputs)  # (T, N, out_features)
+        return self.layer_norm(x)
