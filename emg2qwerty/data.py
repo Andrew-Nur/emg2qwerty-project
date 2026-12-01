@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, InitVar
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -16,7 +18,6 @@ import h5py
 import numpy as np
 import torch
 from torch import nn
-import re
 
 from emg2qwerty.charset import CharacterSet, charset
 from emg2qwerty.transforms import ToTensor, Transform
@@ -422,25 +423,43 @@ class LabelData:
         """Human-readable string representation for display."""
         return self.text.replace("⏎", "\n")
 
-#helper for data augmentation mothod in the next class
-def _word_swap(text, key_times, sample_times):
-    for pair in re.finditer(r"(?<= )(?=([a-z]+) ([a-z]+) )", text):
-        first, second = pair.groups()
-        if first == second:
+def _word_swap(
+    text: str, key_times: np.ndarray, sample_times: np.ndarray, start: int, end: int
+) -> tuple[np.ndarray, str] | None:
+    words = re.compile(r"(?<![A-Za-z]')\b[A-Za-z]+(?:'[A-Za-z]+)*\b")
+    # Look past the window edge for continuations such as "'t".
+    matches = (
+        word
+        for word in words.finditer(text, start, min(end + 2, len(text)))
+        if word.end() <= end
+    )
+    for first, second in pairwise(matches):
+        if first.group() == second.group():
             continue
 
-        start, middle = pair.span(1)
-        next_word, end = pair.span(2)
-
-        boundaries = np.array([start, middle, next_word, end])
-        before = key_times[boundaries - 1]
-        after = key_times[boundaries]
-        gaps = after - before
-        if np.any(gaps < 0.040):
+        left, space_start = first.span()
+        space_end, right = second.span()
+        separator = text[space_start:space_end]
+        if re.search(r"[\w⏎⌫⇧]", separator):
             continue
 
-        cuts = sample_times.searchsorted(before + gaps / 2)
-        swapped_text = f"{text[:start]}{second} {first}{text[end:]}"
+        boundaries = np.array([left, space_start, space_end, right])
+        interior = (start < boundaries) & (boundaries < end)
+        indices = boundaries[interior]
+        before = key_times[indices - 1]
+        after = key_times[indices]
+        cuts = np.where(boundaries == end, len(sample_times), 0)
+        cuts[interior] = sample_times.searchsorted(before + (after - before) / 2)
+        if np.any(np.diff(cuts) <= 0):
+            continue
+
+        swapped_text = (
+            text[start:left]
+            + second.group()
+            + separator
+            + first.group()
+            + text[right:end]
+        )
         return cuts, swapped_text
 
     return None
@@ -467,6 +486,7 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
             a window/slice of `EMGSessionData` in the form of a numpy
             structured array and returns a `torch.Tensor` instance.
             (default: ``emg2qwerty.transforms.ToTensor()``)
+        word_swap_copies (bool): Return only windows with a word-swapped copy.
     """
 
     hdf5_path: Path
@@ -503,22 +523,20 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
             if self.jitter:
                 raise ValueError("Word-swapped copies use fixed window offsets")
 
-        with EMGSessionData(self.hdf5_path) as session:
-            sample_times = session.timestamps
-            labels = session.ground_truth()
-            key_times = labels.timestamps
-            assert key_times is not None  # These sessions use the keylogger.
+            with EMGSessionData(self.hdf5_path) as session:
+                sample_times = session.timestamps
+                labels = session.ground_truth()
+                key_times = labels.timestamps
+                assert key_times is not None  # These sessions use the keylogger.
 
-            for idx in range(self._window_count()):
-                offset = idx * self.stride
-                times = sample_times[offset : offset + self.window_length]
-                start = key_times.searchsorted(times[0])
-                end = key_times.searchsorted(times[-1], side="right")
-                swap = _word_swap(
-                    labels.text[start:end], key_times[start:end], times
-                )
-                if swap is not None:
-                    self._swap_copies.append((idx, swap))
+                for idx in range(self._window_count()):
+                    offset = idx * self.stride
+                    times = sample_times[offset : offset + self.window_length]
+                    start = key_times.searchsorted(times[0])
+                    end = key_times.searchsorted(times[-1], side="right")
+                    swap = _word_swap(labels.text, key_times, times, start, end)
+                    if swap is not None:
+                        self._swap_copies.append((idx, swap))
 
     def _window_count(self) -> int:
         return max(self.session_length - self.window_length, 0) // self.stride + 1
@@ -549,19 +567,6 @@ class WindowedEMGDataset(torch.utils.data.Dataset):
         window_start = max(offset - self.left_padding, 0)
         window_end = offset + self.window_length + self.right_padding
         window = self.session[window_start:window_end]
-
-        # Extract EMG tensor corresponding to the window.
-        #emg = self.transform(window)
-        #assert torch.is_tensor(emg)
-
-        # Extract labels corresponding to the original (un-padded) window.
-        #timestamps = window[EMGSessionData.TIMESTAMPS]
-        #start_t = timestamps[offset - window_start]
-        #end_t = timestamps[(offset + self.window_length - 1) - window_start]
-        #label_data = self.session.ground_truth(start_t, end_t)
-        #labels = torch.as_tensor(label_data.labels)
-
-        #return emg, labels
 
         core_start = offset - window_start
         timestamps = window[EMGSessionData.TIMESTAMPS]

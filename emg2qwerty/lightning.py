@@ -42,6 +42,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         train_transform: Transform[np.ndarray, torch.Tensor],
         val_transform: Transform[np.ndarray, torch.Tensor],
         test_transform: Transform[np.ndarray, torch.Tensor],
+        word_swap_copies: bool = False,
     ) -> None:
         super().__init__()
 
@@ -58,7 +59,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         self.train_transform = train_transform
         self.val_transform = val_transform
         self.test_transform = test_transform
-        self.word_swap_copies: bool = False
+        self.word_swap_copies = word_swap_copies
 
     def setup(self, stage: str | None = None) -> None:
 
