@@ -43,6 +43,7 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         train_transform: Transform[np.ndarray, torch.Tensor],
         val_transform: Transform[np.ndarray, torch.Tensor],
         test_transform: Transform[np.ndarray, torch.Tensor],
+        word_swap_copies: bool = False,
     ) -> None:
         super().__init__()
 
@@ -59,8 +60,10 @@ class WindowedEMGDataModule(pl.LightningDataModule):
         self.train_transform = train_transform
         self.val_transform = val_transform
         self.test_transform = test_transform
+        self.word_swap_copies = word_swap_copies
 
     def setup(self, stage: str | None = None) -> None:
+
         self.train_dataset = ConcatDataset(
             [
                 WindowedEMGDataset(
@@ -73,6 +76,24 @@ class WindowedEMGDataModule(pl.LightningDataModule):
                 for hdf5_path in self.train_sessions
             ]
         )
+
+        if self.word_swap_copies:
+            copies = [
+                WindowedEMGDataset(
+                    path,
+                    transform=self.train_transform,
+                    window_length=self.window_length,
+                    padding=self.padding,
+                    word_swap_copies=True,
+                )
+                for path in self.train_sessions
+            ]
+            copies = [dataset for dataset in copies if len(dataset) > 0]
+
+            print(f"Added {sum(map(len, copies))} word-swapped training windows")
+            if copies:
+                self.train_dataset = ConcatDataset([self.train_dataset, *copies])
+
         self.val_dataset = ConcatDataset(
             [
                 WindowedEMGDataset(
