@@ -310,8 +310,7 @@ class LSTMCTCModule(TDSConvCTCModule):
         lr_scheduler: DictConfig,
         decoder: DictConfig,
     ) -> None:
-        # Skip TDSConvCTCModule.__init__ (which builds the TDS model)
-        pl.LightningModule.__init__(self)
+        super(TDSConvCTCModule, self).__init__()
         self.save_hyperparameters()
 
         num_features = self.NUM_BANDS * mlp_features[-1]

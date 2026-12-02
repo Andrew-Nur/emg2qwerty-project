@@ -320,5 +320,10 @@ class LSTMEncoder(nn.Module):
         self.layer_norm = nn.LayerNorm(self.out_features)
 
     def forward(self, inputs: torch.Tensor) -> torch.Tensor:
-        x, _ = self.lstm(inputs)  # (T, N, out_features)
-        return self.layer_norm(x)
+        inputs = inputs.contiguous()
+        if inputs.shape[0] > 20000:  # very long sequence, e.g. a full test session
+            with torch.backends.cudnn.flags(enabled=False):
+                x, _ = self.lstm(inputs)
+        else:
+            x, _ = self.lstm(inputs)
+        return x  # (T, N, out_features)
