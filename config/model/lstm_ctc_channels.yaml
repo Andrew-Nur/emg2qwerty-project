@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+  - lstm_ctc
+  - /channels: all16
+  - _self_
+
+module:
+  _target_: emg2qwerty.channel_ablation.ChannelSubsetLSTMCTCModule
+  channels: ${channels}
+  n_fft: ${logspec.n_fft}

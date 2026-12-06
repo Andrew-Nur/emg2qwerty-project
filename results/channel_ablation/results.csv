@@ -1,0 +1,17 @@
+model,preset,channels,val_cer,test_cer
+lstm,all16,32,20.87,21.35
+lstm,spread8,16,19.27,21.42
+lstm,spread4,8,25.30,25.78
+lstm,spread2,4,50.00,49.49
+lstm,single1,2,81.35,83.10
+lstm,cluster8,16,23.73,25.98
+lstm,left16,16,55.94,56.19
+lstm,right16,16,48.27,49.21
+tds,all16,32,22.66,24.18
+tds,spread8,16,23.95,27.21
+tds,spread4,8,31.15,32.35
+tds,spread2,4,80.64,82.30
+tds,single1,2,87.51,89.56
+tds,cluster8,16,28.87,31.83
+tds,left16,16,62.63,63.28
+tds,right16,16,54.14,56.17
